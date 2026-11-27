@@ -1,0 +1,13 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+[project]
+name = "gr86diag"
+version = "0.1.0"
+description = "GR86 TPMS diagnostic development toolkit (hardware writes disabled)"
+requires-python = ">=3.10"
+dependencies = ["pyserial>=3.5,<4"]
+[project.scripts]
+gr86diag = "gr86diag.cli:main"
+[tool.setuptools.packages.find]
+include = ["gr86diag*"]
