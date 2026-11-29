@@ -1,21 +1,16 @@
 # GR86Diag development specification
 
-Reviewed 27 November 2026.
+V1 scope updated 29 November 2026.
 
 ## 1. Objective and target vehicle
 
-Build a standalone Python CLI that uses the owner's OBDLink MX+ to read both factory TPMS wheel sets and register four known sensor IDs in a verified target set on a **2023 European-spec Toyota GR86 Premium (ZN8)**. The tool should preserve the other set and leave factory seasonal switching and tire-pressure warnings operational.
+Build a standalone Python CLI that reads the factory TPMS wheel sets and register four known sensor IDs in a verified target set on a **2023 European-spec Toyota GR86 Premium (ZN8)**. The tool should preserve the other set and leave factory seasonal switching and tire-pressure warnings operational.
 
-The owner has an Apple Silicon MacBook, original Toyota winter wheels with OEM sensors, and Motec Ultralight summer wheels with CUB sensors. The four winter IDs are already known. The summer IDs are believed to be registered. The reported overwrite and the contents of each set must be checked on the car before planning any change.
+The owner has all eight transmitter IDs and a DollaTek ELM327 Wi-Fi adapter (ASIN B09KN3J6V6). Identify the currently working quartet by comparing the ECU readout with the known sets. Determine its bank from vehicle evidence and preserve it there. The owner also has an Apple Silicon MacBook.
 
-| Factory set | Intended contents |
-| --- | --- |
-| Main (set 1) | Four summer sensor IDs |
-| Second (set 2) | Four original winter sensor IDs |
+The European GR86 handbook documents two wheel sets and a factory switch. See the [first-read instructions and evidence](README.md) for the service-tool route, documented switch sequence and limits of the available model-year evidence. Confirm ECU variant and bank visibility on the car.
 
-Toyota's European-market GR86 owner documentation describes storing two sets and selecting between them with the physical TPMS reset switch. The exact diagnostic route, whether both sets can be read, and what the registration utility changes remain unverified for the target ECU. Confirm the owner procedure against the manual for the target vehicle. [Toyota GR86 owner’s manual, German edition](https://www.carmanualsonline.info/toyota-gr86-2022-betriebsanleitungen-in-german/33)
-
-Normal operation should use the existing MX+ and Mac. Toyota service tooling and independent capture hardware may be needed once to establish the protocol or recover a changed configuration. RF sensor ID discovery is outside the first milestone because the winter IDs are known. Subaru BRZ ZD8, other markets, model years, and ECU variants require separate validation.
+Use existing equipment for the first read. If a custom interface proves necessary, V1 targets USB and one isolated CAN channel capable of classic CAN and CAN FD. A second channel, wireless on the custom interface, LIN, DoIP, J2534 compatibility, other vehicles and flashing are outside V1. The OEM reference workstation may use its own supported interface.
 
 ## 2. Reviewed software baseline
 
@@ -25,17 +20,13 @@ The offline trace analyzer reconstructs candidate ISO-TP messages and searches f
 
 The repository assessment can run alongside the first hardware milestone. Confirm clean installation and tests, establish linting, formatting, and CI, and track protocol evidence in `PROTOCOL.md` and progress in `ROADMAP.md`. Prioritize work needed for the two milestones over structural refactors.
 
-## 3. First milestone — repeatable MX+ probe on the Mac
+## 3. First milestone — TPMS read before hardware purchases or ID registration
 
-Prove adapter-only communication on the owner's Apple Silicon Mac before starting vehicle diagnostics. Record the macOS version, MX+ firmware, and transport path. Use an available Bluetooth Classic serial device first. If that path fails, evaluate native RFCOMM or a local bridge. A Windows or Linux test can help isolate a transport issue. Qualification requires the owner's Mac path to pass.
+Use the DollaTek Wi-Fi adapter with the CLI to check terminal connectivity and try the fixed MY2023 TPMS temperature read. Separately use Toyota's EU GTS+ setup or equally well substantiated equipment to get the registered IDs from the identified TPMS ECU. Obtain the applicable service procedure for registration targeted at the missing set. Record which operations actually worked on this car and adapter. A compatible OEM interface can be borrowed independently of DollaTek connectivity.
 
-The probe passes when the CLI obtains valid adapter identification, firmware identification, and a parseable, plausible adapter voltage reading on initial connection and after closing and reopening the connection. Test recovery after a Bluetooth disconnect. Record an explicit failure if the endpoint opens but returns no valid response. Treat the configured protocol description as adapter metadata until vehicle communication is demonstrated.
+## 4. Original ECU state and backup
 
-The MX+ vendor lists iOS, Android, and Windows as supported platforms. Apple documents RFCOMM APIs. The existing bridge reports MX+ testing on Intel macOS, so its use on Apple Silicon requires an on-target check. [OBDLink MX+ specifications](https://www.obdlink.com/products/obdlink-mxp/) · [Apple RFCOMM API](https://developer.apple.com/documentation/iobluetooth/iobluetoothrfcommchannel) · [RFCOMM bridge](https://github.com/cheapjourney/obdlink-macos-rfcomm-bridge)
-
-## 4. Second milestone — verified readback of both TPMS sets
-
-After the Mac probe passes, establish read-only communication with the parked vehicle. Keep **all live TPMS registration disabled through this milestone**. Retrieve standard OBD-II vehicle identity where supported, then establish the route to the relevant ECU. Match the ECU part number, identification, and calibration or software variant where available against the supported profile. Use an allowlist of documented read-only requests that are appropriate for that profile.
+Start with a read-only baseline on the working wheels. Retain the ECU identity, the exact numeric registered IDs with leading zeroes, any returned bank labels, and the current fitted wheel set. Compare them with the eight owner-supplied IDs. Record an unavailable field as unknown. Avoid inferring the inactive bank's contents from temperatures, pressures, standard engine diagnostics or laptop profiles.
 
 On the actual EU 2023 GR86, the CLI must acquire two independent, consistent snapshots. Each snapshot must include the following fields.
 
@@ -50,7 +41,7 @@ If the inactive set or active-set indicator cannot be verified, record the speci
 
 ## 5. Protocol evidence and decision to proceed
 
-Research can start alongside the Mac probe. Start with Toyota Europe service documentation for the target vehicle. Use Subaru service material, open-source implementations, and commercial tooling as leads. Check license compatibility before adapting code. Keep every finding tied to its source, market, ECU variant, and verification status. Use the labels `documented`, `observed in capture`, `verified on target hardware`, `hypothesis`, and `unknown` as applicable. [Toyota Europe TechDoc](https://www.toyota-tech.eu/get-familiar) · [OBDLink developer documentation](https://www.obdlink.com/developers/)
+Research can run alongside the adapter probe. Start with Toyota Europe service documentation for the target vehicle. Use Subaru service material, open-source implementations, and commercial tooling as leads. Check license compatibility before adapting code. Keep every finding tied to its source, market, ECU variant, and verification status. Use the labels `documented`, `observed in capture`, `verified on target hardware`, `hypothesis`, and `unknown` as applicable. [Toyota Europe TechDoc](https://www.toyota-tech.eu/get-familiar) · [OBDLink developer documentation](https://www.obdlink.com/developers/)
 
 Prioritize evidence for ECU routing and addressing, diagnostic session requirements, ID encoding and reserved values, slot semantics, active-set behavior, readback, and persistent storage. Establish those facts on the target profile before generalizing. Any supported write also requires evidence for target-set selection, the complete registration sequence, side effects, acknowledgement and pending responses, timing limits, and persistence.
 
@@ -63,7 +54,7 @@ Record that each of the following prerequisites has been met before enabling a G
 3. A service recovery procedure is available if the operation is interrupted or a bank cannot be verified. The operator has the original IDs and a readable backup.
 4. The implementation has passed offline tests for timeouts, partial communication, negative and pending responses, stale plans, failed backup creation, reconnects, and uncertain commit outcomes.
 
-Authorize live writes only for ECU profiles and target sets that satisfy these prerequisites. Bank 2 is the initial target. Apply the same qualification to bank 1 before offering it. If an OEM procedure resolves the owner's immediate wheel-set issue during development, record that outcome separately from qualification of GR86Diag's own write path.
+Authorize live writes only for ECU profiles and target sets that satisfy these prerequisites. Choose the target from the original ECU state. Preserve the working set in its existing bank. If an OEM procedure resolves the owner's immediate wheel-set issue during development, record that outcome separately from qualification of GR86Diag's own write path.
 
 ## 6. Registration, verification, and recovery
 
@@ -80,7 +71,7 @@ If communication drops after transmission, the operator interrupts the operation
 
 ## 7. Architecture and CLI
 
-Keep connectivity, adapter behavior, diagnostic framing, vehicle profiles, TPMS operations, and file handling independently testable. A transport carries bytes over serial or RFCOMM. The ELM/STN layer handles initialization, capability checks, response framing, timeouts, and reconnect behavior. The diagnostic layer owns verified addressing and message assembly. A scoped vehicle profile defines ECU identification and verified operations. The TPMS service owns the plan, backup, apply, and verification workflow. Preserve a mock backend for offline development.
+Keep connectivity, adapter behavior, diagnostic framing, vehicle profiles, TPMS operations, and file handling independently testable. Existing transports carry bytes over Wi-Fi TCP or a serial device. The ELM/STN layer handles initialization, capability checks, response framing, timeouts, and reconnect behavior. The diagnostic layer owns verified addressing and message assembly. A scoped vehicle profile defines ECU identification and verified operations. The TPMS service owns the plan, backup, apply, and verification workflow. Preserve a mock backend for offline development.
 
 Use typed interfaces at those boundaries and retain the existing package layout where practical. Introduce modules as the implementation needs them.
 
@@ -114,13 +105,13 @@ Define `verify --against` with a registration plan to compare the target bank wi
 
 ## 9. Definition of done
 
-The first two milestones are complete when the owner's Mac repeatedly communicates with the MX+ and the CLI can independently verify both TPMS sets and the active set on the target car. Record these results before any live TPMS write.
+A TPMS telemetry response and a registered-ID backup are separate milestones. Document each on the target vehicle; CLI ID reads must match the independent ECU reference. Record these results before any live TPMS write.
 
 Complete the following checks to qualify native registration with GR86Diag.
 
-1. Connect on the owner's Mac using the existing MX+ and identify the supported EU GR86 ECU.
-2. Read and back up both banks, then write the four original winter IDs to the second bank after confirmation.
-3. Verify the second bank against the registration plan and the four summer IDs in the main bank against the pre-write snapshot. Repeat verification after an ignition cycle using the applicable service procedure.
+1. Connect using a verified interface and identify the EU GR86 TPMS ECU.
+2. Read and back up both banks, then register the four missing IDs in the verified target bank after confirmation.
+3. Verify the target bank against the registration plan and the working bank against the pre-write snapshot. Repeat verification after an ignition cycle using the applicable service procedure.
 4. Demonstrate factory-button switching in both directions. With each wheel set installed, confirm the car receives all four sensors and the TPMS warning system behaves normally per the owner's manual. If only one wheel set is available, record successful storage verification and leave the other set's functional check pending.
 
-Software-based switching, broader live telemetry, manufacturer-specific DTCs and freeze frames, VVT and oil-control diagnostics, ABS and stability-control diagnostics, exports, and a desktop GUI can follow after the primary milestone. Software-based switching requires its own verified operation.
+V1 also includes read-only standard powertrain fault codes and TPMS fault codes where supported. If on-car testing establishes a one-set ECU, document that result. A laptop profile that rewrites IDs each season requires a separate owner decision.
