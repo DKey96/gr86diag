@@ -1,52 +1,157 @@
 from __future__ import annotations
-import argparse, json, sys
-from pathlib import Path
-from .core import DiagnosticError, MockBackend, RealBackend, plan, apply, backup
-from .transport import ELM
-from .trace import analyze
 
-def main(argv=None):
-    p=argparse.ArgumentParser(description='GR86 TPMS diagnostic toolkit; real ECU read/write NOT enabled')
-    p.add_argument('--mock', type=Path, help='Explicitly simulate using a local JSON state file')
-    sub=p.add_subparsers(dest='cmd',required=True)
-    sub.add_parser('ports',help='List serial ports')
-    pr=sub.add_parser('probe',help='Read adapter identity/voltage only, no ECU command')
-    pr.add_argument('--port',required=True); pr.add_argument('--baud',type=int,default=115200)
-    sub.add_parser('status',help='Read both banks (mock only)')
-    bk=sub.add_parser('backup'); bk.add_argument('--out',required=True,type=Path)
-    rg=sub.add_parser('register',help='Plan or simulate registration; defaults to dry run')
-    rg.add_argument('--bank',type=int,choices=[1,2],default=2); rg.add_argument('--ids',nargs=4,required=True)
-    rg.add_argument('--apply',action='store_true'); rg.add_argument('--backup',type=Path)
-    tr=sub.add_parser('analyze-trace',help='Offline inspection of candump text log')
-    tr.add_argument('file',type=Path); tr.add_argument('--ids',nargs=4,required=True)
-    a=p.parse_args(argv)
-    def show(obj): print(json.dumps(obj,indent=2))
+import json
+import sys
+from collections.abc import Sequence
+from pathlib import Path
+
+import click
+
+from .core import DiagnosticError, MockBackend, RealBackend, apply, plan
+from .core import backup as save_backup
+from .trace import analyze
+from .transport import ELM
+
+ADAPTER_PORT_HELP = "Serial device path or Wi-Fi adapter URL (socket://HOST:PORT)."
+
+
+@click.group(context_settings={"help_option_names": ["-h", "--help"]}, no_args_is_help=False)
+@click.option(
+    "--mock", "mock_path", type=click.Path(path_type=Path), help="Explicitly simulate using a local JSON state file"
+)
+@click.pass_context
+def cli(ctx: click.Context, mock_path: Path | None) -> None:
+    """GR86 diagnostic toolkit. Live TPMS reads and writes are disabled."""
+    ctx.obj = mock_path
+
+
+def select_backend(mock_path: Path | None) -> MockBackend | RealBackend:
+    if mock_path is None:
+        return RealBackend()
+    return MockBackend(mock_path)
+
+
+def show(data: object) -> None:
+    click.echo(json.dumps(data, indent=2))
+
+
+@cli.command()
+def ports() -> None:
+    """List serial ports."""
+    from serial.tools.list_ports import comports
+
+    show([{"port": port.device, "description": port.description} for port in comports()])
+
+
+@cli.command()
+@click.option("--port", required=True, help=ADAPTER_PORT_HELP)
+@click.option("--baud", type=int, default=115200, show_default=True, help="For serial connections.")
+@click.pass_obj
+def probe(mock_path: Path | None, port: str, baud: int) -> None:
+    """Read adapter identity and voltage without sending ECU commands."""
+    if mock_path is not None:
+        raise DiagnosticError("Do not combine --mock with probe")
+    with ELM(port, baud) as elm:
+        show(elm.probe())
+
+
+@cli.group()
+def vehicle() -> None:
+    """Run standard vehicle diagnostics."""
+
+
+@vehicle.command("info")
+@click.option("--port", required=True, help=ADAPTER_PORT_HELP)
+@click.option("--baud", type=int, default=115200, show_default=True, help="For serial connections.")
+@click.pass_obj
+def vehicle_info(mock_path: Path | None, port: str, baud: int) -> None:
+    """Check read-only OBD-II communication over 11-bit, 500 kbit/s CAN."""
+    if mock_path is not None:
+        raise DiagnosticError("Do not combine --mock with vehicle info")
+    with ELM(port, baud) as elm:
+        show(elm.check_obd())
+
+
+@cli.command()
+@click.pass_obj
+def status(mock_path: Path | None) -> None:
+    """Read both banks in mock mode."""
+    backend = select_backend(mock_path)
+    show({"mode": backend.mode, "state": backend.read().as_dict()})
+
+
+@cli.command()
+@click.option("--out", type=click.Path(path_type=Path), required=True)
+@click.pass_obj
+def backup(mock_path: Path | None, out: Path) -> None:
+    """Save a backup in mock mode."""
+    backend = select_backend(mock_path)
+    save_backup(backend, out)
+    show({"mode": backend.mode, "backup": str(out)})
+
+
+@cli.command()
+@click.option("--bank", type=click.IntRange(1, 2), default=2, show_default=True)
+@click.option("--ids", nargs=4, required=True, metavar="ID1 ID2 ID3 ID4")
+@click.option("--apply", "apply_changes", is_flag=True, help="Apply after interactive confirmation")
+@click.option("--backup", "backup_path", type=click.Path(path_type=Path), help="Required with --apply")
+@click.pass_obj
+def register(
+    mock_path: Path | None,
+    bank: int,
+    ids: tuple[str, ...],
+    apply_changes: bool,
+    backup_path: Path | None,
+) -> None:
+    """Plan or simulate registration. Defaults to a dry run."""
+    backend = select_backend(mock_path)
+    before, requested_ids = plan(backend, bank, ids)
+    show(
+        {
+            "mode": backend.mode,
+            "target_bank": bank,
+            "before": before.as_dict(),
+            "requested_ids": requested_ids,
+            "apply": apply_changes,
+        }
+    )
+    if not apply_changes:
+        return
+    if backup_path is None:
+        raise DiagnosticError("--backup is mandatory for --apply")
+    if not sys.stdin.isatty():
+        raise DiagnosticError("Interactive confirmation required")
+    expected = f"REGISTER BANK {bank}"
     try:
-        if a.cmd=='ports':
-            from serial.tools.list_ports import comports
-            show([{'port':x.device,'description':x.description} for x in comports()]); return 0
-        if a.cmd=='probe':
-            if a.mock: raise DiagnosticError('Do not combine --mock with probe')
-            with ELM(a.port,a.baud) as elm: show(elm.probe())
-            return 0
-        if a.cmd=='analyze-trace':
-            with a.file.open() as f: result=analyze(f,a.ids)
-            show(result); return 0 if result['parsed_frames'] else 2
-        b=MockBackend(a.mock) if a.mock else RealBackend()
-        if a.cmd=='status': show({'mode':b.mode,'state':b.read().as_dict()})
-        elif a.cmd=='backup': backup(b,a.out); show({'mode':b.mode,'backup':str(a.out)})
-        elif a.cmd=='register':
-            before,ids=plan(b,a.bank,a.ids)
-            show({'mode':b.mode,'target_bank':a.bank,'before':before.as_dict(),'requested_ids':ids,'apply':a.apply})
-            if not a.apply: return 0
-            if not a.backup: raise DiagnosticError('--backup is mandatory for --apply')
-            if not sys.stdin.isatty(): raise DiagnosticError('Interactive confirmation required')
-            expected=f'REGISTER BANK {a.bank}'
-            if input(f'Type {expected} to continue: ')!=expected: raise DiagnosticError('Cancelled')
-            after=apply(b,a.bank,ids,before,a.backup)
-            show({'mode':b.mode,'verified':True,'state':after.as_dict()})
-        return 0
-    except (DiagnosticError,OSError,ValueError,ImportError,EOFError,TypeError) as e:
-        print(f'ERROR: {e}',file=sys.stderr); return 2
-    except KeyboardInterrupt:
-        print('Interrupted. If a write was attempted, inspect state before retrying.',file=sys.stderr); return 130
+        confirmation = input(f"Type {expected} to continue: ")
+    except EOFError as error:
+        raise DiagnosticError(str(error)) from error
+    if confirmation != expected:
+        raise DiagnosticError("Cancelled")
+    after = apply(backend, bank, requested_ids, before, backup_path)
+    show({"mode": backend.mode, "verified": True, "state": after.as_dict()})
+
+
+@cli.command("analyze-trace")
+@click.argument("file", type=click.Path(path_type=Path))
+@click.option("--ids", nargs=4, required=True, metavar="ID1 ID2 ID3 ID4")
+def analyze_trace(file: Path, ids: tuple[str, ...]) -> int:
+    """Inspect a candump text log offline."""
+    with file.open() as stream:
+        result = analyze(stream, ids)
+    show(result)
+    return 0 if result["parsed_frames"] else 2
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    try:
+        return cli.main(args=argv, prog_name="gr86diag", standalone_mode=False) or 0
+    except click.ClickException as error:
+        error.show()
+        return error.exit_code
+    except (DiagnosticError, OSError, ValueError, ImportError, TypeError) as error:
+        click.echo(f"ERROR: {error}", err=True)
+        return 2
+    except (click.Abort, KeyboardInterrupt):
+        click.echo("Interrupted. If a write was attempted, inspect state before retrying.", err=True)
+        return 130

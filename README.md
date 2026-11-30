@@ -1,8 +1,8 @@
 # GR86Diag 0.1.0 — TPMS diagnostic development toolkit
 
-Target: European Toyota GR86 ZN8 MY2023, OBDLink MX+.
+Vehicle scope covers the Toyota GR86 (ZN8) and second-generation Subaru BRZ (ZD8). The first hardware target is a European 2023 GR86 with a DollaTek Wi-Fi ELM327-compatible adapter. The BRZ requires separate validation.
 
-**Status: development toolkit, not a working ECU registration tool yet.** Adapter probe is real; both-bank TPMS read/write is simulated. No actual ECU diagnostic request is sent by this version. The real backend intentionally refuses status, backup and registration. Do not use C-HR/GT86 commands on a GR86 based on similarity alone. No hardware testing has been performed.
+**Status: development toolkit.** The adapter probe and a standard read-only OBD-II communication check are implemented. Both-bank TPMS reads and registration are simulated. The real TPMS backend refuses status, backup, and registration. On-car verification is pending.
 
 ## Install (macOS / Windows / Linux)
 
@@ -17,20 +17,23 @@ python -m unittest discover -s tests -v
 
 Windows PowerShell: use `py -m venv .venv` and `.venv\Scripts\Activate.ps1` instead of the first two commands.
 
-## Step 1: Check MX+ connectivity
+## Step 1 — Check ELM327 connectivity
 
-Park the car, apply parking brake, ignition ON, engine OFF. Do not operate the CLI while driving. Close phone OBD apps / other diagnostics, insert MX+, press its pairing button and pair in the OS Bluetooth settings. Windows normally creates a COM port; macOS may expose a `/dev/cu.*` port; Linux needs a working RFCOMM serial binding. MX+ uses Bluetooth Classic (not BLE). macOS support is not guaranteed by OBDLink.
+Park the car, apply the parking brake, and turn the ignition on with the engine off. Close other diagnostic apps, plug the DollaTek adapter into the factory OBD-II connector, and join the adapter's Wi-Fi network on the Mac. Try the common ELM327 Wi-Fi endpoint below, and substitute the address and port from your adapter's instructions if they differ. [DollaTek listing](https://www.amazon.de/dp/B09KN3J6V6) · [Wi-Fi ELM327 connection example](https://www.outilsobdfacile.com/download/help-eobd-facile.pdf)
 
 ```sh
-gr86diag ports
-ls /dev/cu.*  # macOS
-# Replace with your actual port; do not copy the sample literally.
-gr86diag probe --port /dev/cu.OBDLinkMX-SerialPort
+gr86diag probe --port socket://192.168.0.10:35000
 ```
 
-Expected JSON keys: `ATI` (adapter identification), `STI` (STN firmware identification), `ATRV` (adapter's voltage reading), `ATDP` (selected protocol description, not proof of connection to ECU). This probe does NOT communicate with the car ECU and does not establish TPMS compatibility. A low or unstable battery voltage is reason to stop; use an appropriate regulated battery support supply for future registration.
+The probe returns `ATI` (adapter identification), `ATRV` (adapter voltage), and `ATDP` (the adapter's current protocol description). It talks only to the adapter. Commands also accept serial device paths, which you can list with `gr86diag ports`. The `--baud` option applies to serial connections. [pySerial socket transport](https://pyserial.readthedocs.io/en/latest/url_handlers.html#socket)
 
-If macOS has no functional serial port, try a Windows PC first. A community native RFCOMM bridge also exists (https://github.com/cheapjourney/obdlink-macos-rfcomm-bridge), but has not been tested here; its TCP/PTY mode is not the default and should only be used locally with appropriate access controls. No bridge is bundled.
+After a repeatable adapter probe, check standard OBD-II communication using the same port. Keep the car parked with ignition on and engine off.
+
+```sh
+gr86diag vehicle info --port socket://192.168.0.10:35000
+```
+
+The command selects ISO 15765-4 CAN (11-bit identifiers, 500 kbit/s), sends the standard supported-PIDs request `01 00`, and reports the adapter protocol and validated `41 00` replies. TPMS communication requires a separate verified procedure. See [SPEC.md](SPEC.md#standard-obd-ii-transport-check).
 
 ## Step 2: Test the workflow without the car
 
@@ -48,7 +51,7 @@ A second apply requires a fresh backup filename. The workflow requires the non-t
 
 ## Step 3: Obtain a verified GR86 protocol
 
-Best evidence: authorized Techstream session on the **same model/region/ECU calibration**, with an independent CAN logger in listen-only mode on the relevant diagnostic CAN path. A passive logger might not see internal bus traffic behind a gateway; check that it actually sees request and response frames. The MX+ alone cannot simultaneously be the Techstream J2534 interface and an independent sniffer. Use a compatible Techstream interface plus a separate CAN logger via a suitable diagnostic breakout; do not attach unfamiliar wiring or disrupt the vehicle bus. If unavailable, have a qualified shop register both banks normally.
+Best evidence is an authorized Techstream session on the **same model, region, and ECU calibration**, with an independent CAN logger in listen-only mode on the relevant diagnostic path. Confirm that the logger sees both requests and responses, which can be obscured by a gateway. Use a compatible Techstream interface and a separate CAN logger via a suitable diagnostic breakout. A qualified shop can register both banks if the development setup is unavailable.
 
 1. Document ECU part number/calibration and diagnostic routing. Record both banks and current active bank in Techstream if displayed. Obtain the current summer IDs and original winter IDs.
 2. Capture baseline diagnostic traffic (ignition ON / engine OFF / stationary). A Linux SocketCAN logger with a suitable CAN interface, once configured for the verified bus bitrate in listen-only mode, can save a log via `candump -L can0 > before.log`. Do not guess bus bitrate or enable transmit. Record timestamps of UI actions separately.
@@ -77,7 +80,7 @@ Use actual IDs instead of sample IDs. A match is a lead, not proof of an ECU add
 
 - `gr86diag/cli.py`: CLI, interactive confirmation, dry-run.
 - `gr86diag/core.py`: sensor ID validation, immutable snapshot, backup, plan/apply/verification, simulation and blocked hardware backend.
-- `gr86diag/transport.py`: real serial adapter-local probe.
+- `gr86diag/transport.py` provides the adapter probe and standard read-only OBD-II check over TCP or serial.
 - `gr86diag/trace.py`: offline trace parser and ISO-TP candidate matching.
 - `tests/test_core.py`: regression tests.
 
@@ -85,7 +88,6 @@ Use actual IDs instead of sample IDs. A match is a lead, not proof of an ECU add
 
 - Toyota accessory wheel installation (MY22+, TPMS ID entry, 7-character IDs): https://toyotaparts.sparkstoyota.com/install/PTR20-18220-M2inst.pdf
 - Toyota GR86 owner's manual, two sets: https://www.carmanualsonline.info/toyota-gr86-2022-owners-manual-in-english/31
-- OBDLink MX+ hardware: https://www.obdlink.com/products/obdlink-mxp/
-- OBDLink macOS limitations: https://support.obdlink.com/support/solutions/articles/43000754740-can-i-use-obdwiz-on-a-macos-device-
-- C-HR-only tested open-source TPMS protocol (NOT GR86): https://github.com/roosht3/tpms-relearn/blob/main/docs/protocol.md
+- [DollaTek Wi-Fi ELM327-compatible adapter](https://www.amazon.de/dp/B09KN3J6V6)
+- [ELM327 datasheet](https://www.elmelectronics.com/wp-content/uploads/2020/05/ELM327DSL.pdf)
 - Commercial GR86/BRZ implementation, wheel sets stored in app (not proof of native second-bank protocol): https://dauntlessdevices.com/product/dobd-gr/

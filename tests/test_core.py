@@ -49,5 +49,54 @@ class Tests(unittest.TestCase):
     def test_trace_bad_sequence(self):
         log=['can0 123 [8] 10 0A 2E 01 05 D1 0A 01','can0 123 [8] 22 05 D1 0A 02 00 00 00']
         self.assertEqual(list(reassemble(list(frames(log)),0)),[])
+
+    def test_trace_does_not_reassemble_frames_from_different_interfaces(self):
+        for log in (
+            ["(1.0) can0 123#100A6201AABB05D1", "(1.1) can1 123#210A01CCDD000000"],
+            ["can0 123 [8] 10 0A 62 01 AA BB 05 D1", "can1 123 [8] 21 0A 01 CC DD 00 00 00"],
+        ):
+            with self.subTest(log=log):
+                self.assertEqual(list(reassemble(frames(log), 0)), [])
+
+    def test_trace_keeps_interleaved_messages_on_separate_interfaces(self):
+        log = [
+            "(1.0) can0 123#100A6201AABB05D1",
+            "(1.1) vcan0 123#100A6202112205D1",
+            "(1.2) can0 123#210A01CCDD000000",
+            "(1.3) vcan0 123#210A02EEFF000000",
+        ]
+
+        result = analyze(log, IDS)
+
+        self.assertEqual(result["parsed_frames"], 4)
+        self.assertEqual(
+            [(hit["line"], hit["interface"], hit["id"]) for hit in result["hits"] if hit["addressing"] == "normal"],
+            [(1, "can0", "05D10A01"), (2, "vcan0", "05D10A02")],
+        )
+
+    def test_trace_still_accepts_frames_without_interface_names(self):
+        result = analyze(["123#100A6201AABB05D1", "123 [8] 21 0A 01 CC DD 00 00 00"], IDS)
+
+        self.assertEqual(result["parsed_frames"], 2)
+        self.assertEqual(
+            [(hit["interface"], hit["id"]) for hit in result["hits"] if hit["addressing"] == "normal"],
+            [(None, "05D10A01")],
+        )
+
+    def test_trace_preserves_interface_with_candump_direction_columns(self):
+        log = [
+            "can0 RX - - 123 [8] 10 0A 62 01 AA BB 05 D1",
+            "can1 RX - - 123 [8] 21 0A 02 EE FF 00 00 00",
+            "can0 RX - - 123 [8] 21 0A 01 CC DD 00 00 00",
+        ]
+
+        result = analyze(log, IDS)
+
+        self.assertEqual(result["parsed_frames"], 3)
+        self.assertEqual(
+            [(hit["interface"], hit["id"]) for hit in result["hits"] if hit["addressing"] == "normal"],
+            [("can0", "05D10A01")],
+        )
+
     def test_cli_real(self): self.assertEqual(main(['status']),2)
 if __name__=='__main__': unittest.main()
